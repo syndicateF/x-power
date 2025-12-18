@@ -1,0 +1,28 @@
+[package]
+name = "x-power-helpers"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "x-power-helper-profile"
+path = "src/bin/profile.rs"
+
+[[bin]]
+name = "x-power-helper-governor"
+path = "src/bin/governor.rs"
+
+[[bin]]
+name = "x-power-helper-epp"
+path = "src/bin/epp.rs"
+
+[[bin]]
+name = "x-power-helper-boost"
+path = "src/bin/boost.rs"
+
+[[bin]]
+name = "x-power-helper-gpu"
+path = "src/bin/gpu.rs"
+
+[dependencies]
+thiserror.workspace = true
+

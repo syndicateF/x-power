@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>x-shell</vendor>
+  <vendor_url>https://github.com/x-shell</vendor_url>
+
+  <action id="org.xshell.power.set-profile">
+    <description>Set power profile</description>
+    <message>Authentication is required to change the power profile</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/x-power/x-power-helper-profile</annotate>
+  </action>
+
+  <action id="org.xshell.power.set-governor">
+    <description>Set CPU governor</description>
+    <message>Authentication is required to change the CPU governor</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/x-power/x-power-helper-governor</annotate>
+  </action>
+
+  <action id="org.xshell.power.set-epp">
+    <description>Set CPU energy performance preference</description>
+    <message>Authentication is required to change the EPP</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/x-power/x-power-helper-epp</annotate>
+  </action>
+
+  <action id="org.xshell.power.set-boost">
+    <description>Set CPU boost</description>
+    <message>Authentication is required to change CPU boost</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/x-power/x-power-helper-boost</annotate>
+  </action>
+
+  <action id="org.xshell.power.set-gpu">
+    <description>Set AMD GPU power profile</description>
+    <message>Authentication is required to change the GPU profile</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/x-power/x-power-helper-gpu</annotate>
+  </action>
+</policyconfig>
