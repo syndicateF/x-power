@@ -23,6 +23,10 @@ path = "src/bin/boost.rs"
 name = "x-power-helper-gpu"
 path = "src/bin/gpu.rs"
 
+[[bin]]
+name = "x-power-helper-charge_type"
+path = "src/bin/charge_type.rs"
+
 [dependencies]
 thiserror.workspace = true
 

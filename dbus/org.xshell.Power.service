@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.xshell.Power
+Exec=/usr/lib/x-power/x-power-daemon
+User=root
+SystemdService=x-power.service

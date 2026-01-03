@@ -15,17 +15,18 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     
     if args.len() != 2 {
-        eprintln!("Usage: {} <profile>", args[0]);
+        eprintln!("[x-power] Usage: {} <profile>", args[0]);
         return ExitCode::from(1);
     }
 
     let profile = &args[1];
+    eprintln!("[x-power] Setting platform_profile = {}", profile);
 
     // Validate profile
     let available = match fs::read_to_string(CHOICES_PATH) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("Failed to read available profiles: {}", e);
+            eprintln!("[x-power] ERROR: Failed to read available profiles: {}", e);
             return ExitCode::from(2);
         }
     };
@@ -33,15 +34,16 @@ fn main() -> ExitCode {
     let valid_profiles: Vec<&str> = available.trim().split_whitespace().collect();
     
     if !valid_profiles.contains(&profile.as_str()) {
-        eprintln!("Invalid profile: {}. Available: {:?}", profile, valid_profiles);
+        eprintln!("[x-power] ERROR: Invalid profile '{}'. Available: {:?}", profile, valid_profiles);
         return ExitCode::from(3);
     }
 
     // Write profile
     if let Err(e) = fs::write(PROFILE_PATH, profile) {
-        eprintln!("Failed to write profile: {}", e);
+        eprintln!("[x-power] ERROR: Failed to write profile: {}", e);
         return ExitCode::from(4);
     }
 
+    eprintln!("[x-power] SUCCESS: platform_profile = {}", profile);
     ExitCode::SUCCESS
 }

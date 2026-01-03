@@ -2,24 +2,40 @@
 Description=X-Shell Power Management Daemon
 Documentation=https://github.com/x-shell
 After=dbus.service
+Requires=dbus.service
 
 [Service]
 Type=simple
 ExecStart=/usr/lib/x-power/x-power-daemon
+BusName=org.xshell.Power
 Restart=on-failure
 RestartSec=5
 
-# Security hardening
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
+# This service runs as ROOT and exposes on SYSTEM BUS
+# Authorization is handled by Polkit
 
-# Allow reading sysfs
-ReadOnlyPaths=/sys
+# Security hardening (compatible with root service)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=no
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+# Allow writing to sysfs for power management
+# Only include paths guaranteed to exist on all kernels
+# Daemon dynamically discovers available features within these paths
+ReadWritePaths=/sys/devices/system/cpu
+ReadWritePaths=/sys/class/drm
+ReadWritePaths=/sys/firmware/acpi
+
+# Persistence state
+ReadWritePaths=/var/lib/x-power
 
 [Install]
-WantedBy=default.target
+WantedBy=multi-user.target

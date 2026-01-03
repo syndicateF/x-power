@@ -34,21 +34,23 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
     
     if args.len() != 2 {
-        eprintln!("Usage: {} <profile_id>", args[0]);
+        eprintln!("[x-power] Usage: {} <profile_id>", args[0]);
         return ExitCode::from(1);
     }
 
     let profile_id: u32 = match args[1].parse() {
         Ok(n) => n,
         Err(_) => {
-            eprintln!("Invalid profile ID: {}", args[1]);
+            eprintln!("[x-power] ERROR: Invalid profile ID: {}", args[1]);
             return ExitCode::from(2);
         }
     };
 
+    eprintln!("[x-power] Setting AMD GPU profile = {}", profile_id);
+
     // Validate range (0-6 for AMD GPUs)
     if profile_id > 6 {
-        eprintln!("Invalid profile ID: {}. Must be 0-6", profile_id);
+        eprintln!("[x-power] ERROR: Invalid profile ID '{}'. Must be 0-6", profile_id);
         return ExitCode::from(3);
     }
 
@@ -56,16 +58,17 @@ fn main() -> ExitCode {
     let gpu_path = match find_gpu_path() {
         Some(p) => p,
         None => {
-            eprintln!("AMD GPU not found");
+            eprintln!("[x-power] ERROR: AMD GPU not found");
             return ExitCode::from(4);
         }
     };
 
     // Write profile
     if let Err(e) = fs::write(&gpu_path, profile_id.to_string()) {
-        eprintln!("Failed to write GPU profile: {}", e);
+        eprintln!("[x-power] ERROR: Failed to write GPU profile: {}", e);
         return ExitCode::from(5);
     }
 
+    eprintln!("[x-power] SUCCESS: AMD GPU profile = {}", profile_id);
     ExitCode::SUCCESS
 }

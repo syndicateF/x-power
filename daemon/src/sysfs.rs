@@ -29,17 +29,20 @@ pub mod platform_profile {
     use super::*;
 
     const PATH: &str = "/sys/firmware/acpi/platform_profile";
+    #[allow(dead_code)]
     const CHOICES_PATH: &str = "/sys/firmware/acpi/platform_profile_choices";
 
     pub fn current() -> Result<String, SysfsError> {
         read_trimmed(Path::new(PATH))
     }
 
+    #[allow(dead_code)]
     pub fn available() -> Result<Vec<String>, SysfsError> {
         let content = read_trimmed(Path::new(CHOICES_PATH))?;
         Ok(content.split_whitespace().map(String::from).collect())
     }
 
+    #[allow(dead_code)]
     pub fn is_available() -> bool {
         Path::new(PATH).exists()
     }
@@ -50,20 +53,22 @@ pub mod governor {
     use super::*;
 
     pub fn current() -> Result<String, SysfsError> {
-        // Read from cpu0 as representative
+        // Use policy-based path - cpufreq is policy-based, not cpu-based
         read_trimmed(Path::new(
-            "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor",
+            "/sys/devices/system/cpu/cpufreq/policy0/scaling_governor",
         ))
     }
 
+    #[allow(dead_code)]
     pub fn available() -> Result<Vec<String>, SysfsError> {
         let content = read_trimmed(Path::new(
-            "/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_governors",
+            "/sys/devices/system/cpu/cpufreq/policy0/scaling_available_governors",
         ))?;
         Ok(content.split_whitespace().map(String::from).collect())
     }
 
     /// Get all CPU governor paths dynamically
+    #[allow(dead_code)]
     pub fn all_paths() -> Vec<PathBuf> {
         let mut paths = Vec::new();
         let cpu_base = Path::new("/sys/devices/system/cpu");
@@ -99,23 +104,31 @@ pub mod epp {
     use super::*;
 
     pub fn current() -> Result<String, SysfsError> {
+        // Use policy-based path
         read_trimmed(Path::new(
-            "/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference",
+            "/sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference",
         ))
     }
 
+    #[allow(dead_code)]
     pub fn available() -> Result<Vec<String>, SysfsError> {
         let content = read_trimmed(Path::new(
-            "/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_available_preferences",
+            "/sys/devices/system/cpu/cpufreq/policy0/energy_performance_available_preferences",
         ))?;
         Ok(content.split_whitespace().map(String::from).collect())
     }
 
+    /// Check if EPP is available - must be readable AND return valid content
+    #[allow(dead_code)]
     pub fn is_available() -> bool {
-        Path::new("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference").exists()
+        let path = "/sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference";
+        std::fs::read_to_string(path)
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
     }
 
     /// Get all CPU EPP paths dynamically
+    #[allow(dead_code)]
     pub fn all_paths() -> Vec<PathBuf> {
         let mut paths = Vec::new();
         let cpu_base = Path::new("/sys/devices/system/cpu");
@@ -155,10 +168,12 @@ pub mod boost {
         Ok(val == "1")
     }
 
+    #[allow(dead_code)]
     pub fn is_available() -> bool {
         Path::new(PATH).exists()
     }
 
+    #[allow(dead_code)]
     pub fn path() -> &'static str {
         PATH
     }
@@ -210,19 +225,31 @@ pub mod amd_gpu {
         Err(SysfsError::ParseFailed("Could not find active GPU profile".into()))
     }
 
-    /// Available profile IDs and names
+    /// Available profile IDs and names (normalized for UI)
+    /// 
+    /// NOTE: ID 0 is NOT returned here. ID 0 is a special "auto" mode
+    /// that resets the driver to automatic profile selection.
+    /// Write 0 to reset to auto, but 0 is not a profile itself.
     pub fn available() -> Result<Vec<(u32, String)>, SysfsError> {
         let path = find_path().ok_or_else(|| SysfsError::PathNotFound("AMD GPU".into()))?;
         let content = read_trimmed(&path)?;
         
         let mut profiles = Vec::new();
         
-        for line in content.lines().skip(1) { // Skip header
+        // NOTE: File has NO header. Each line is: ID NAME [*if active]
+        for line in content.lines() {
             let parts: Vec<&str> = line.split_whitespace().collect();
             if parts.len() >= 2 {
                 if let Ok(id) = parts[0].parse::<u32>() {
-                    let name = parts[1].trim_end_matches(':').to_string();
-                    profiles.push((id, name));
+                    // Get raw name, strip trailing colon and asterisk
+                    let raw_name = parts[1]
+                        .trim_end_matches(':')
+                        .trim_end_matches('*')
+                        .to_string();
+                    
+                    // Normalize: 3D_FULL_SCREEN → 3D Fullscreen
+                    let normalized = normalize_gpu_profile_name(&raw_name);
+                    profiles.push((id, normalized));
                 }
             }
         }
@@ -235,7 +262,295 @@ pub mod amd_gpu {
     }
 }
 
+/// Battery hardware info and charge types
+/// 
+/// NOTE: `conservation_mode` is intentionally NOT exposed here.
+/// Testing revealed that Lenovo firmware links `charge_types` and `conservation_mode`:
+/// - Long_Life ↔ conservation_mode=1
+/// - Standard ↔ conservation_mode=0
+/// They are two interfaces to the same setting. We expose only `charge_types`
+/// as it's more descriptive and future-proof.
+pub mod battery {
+    use super::*;
+    use std::fs::OpenOptions;
+    use std::sync::OnceLock;
+
+    /// Base path for power supply devices
+    const POWER_SUPPLY_BASE: &str = "/sys/class/power_supply";
+
+    /// Cached battery path (discovered once, cached forever)
+    static BATTERY_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+    /// Dynamically discover the first battery device
+    /// Looks for devices with type=Battery (e.g., BAT0, BAT1, BATT, etc.)
+    fn discover_battery() -> Option<PathBuf> {
+        let base = Path::new(POWER_SUPPLY_BASE);
+        if !base.exists() {
+            return None;
+        }
+
+        if let Ok(entries) = fs::read_dir(base) {
+            for entry in entries.filter_map(|e| e.ok()) {
+                let path = entry.path();
+                let type_path = path.join("type");
+
+                // Check if this is a Battery type device
+                if let Ok(content) = fs::read_to_string(&type_path) {
+                    if content.trim().eq_ignore_ascii_case("battery") {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Get cached battery path (discovers on first call)
+    fn get_battery_path() -> Option<&'static PathBuf> {
+        BATTERY_PATH.get_or_init(discover_battery).as_ref()
+    }
+
+    /// Battery hardware info - all fields optional for robustness
+    /// across different vendors/firmware implementations.
+    #[derive(Debug, Clone, Default)]
+    pub struct BatteryInfo {
+        pub manufacturer: Option<String>,
+        pub model: Option<String>,
+        pub technology: Option<String>,
+        pub serial: Option<String>,
+        pub cycle_count: Option<u32>,
+        pub energy_full_uwh: Option<u64>,
+        pub energy_full_design_uwh: Option<u64>,
+        /// Computed: (energy_full / energy_full_design) * 100, clamped to 0-100
+        /// This is informational, not authoritative.
+        pub health_percent: Option<f32>,
+    }
+
+    /// Backend types for charge control - which kernel interface is in use
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ChargeBackend {
+        /// Standard charge_types file (mainline kernel, more descriptive)
+        ChargeTypes,
+        /// Lenovo ideapad_acpi conservation_mode (LTS/older kernels)
+        ConservationMode,
+    }
+
+    impl ChargeBackend {
+        /// Get string representation for D-Bus exposure
+        pub fn as_str(&self) -> &'static str {
+            match self {
+                ChargeBackend::ChargeTypes => "charge_types",
+                ChargeBackend::ConservationMode => "conservation_mode",
+            }
+        }
+    }
+
+    /// Charge type info with writable flag and backend detection
+    #[derive(Debug, Clone, Default)]
+    pub struct ChargeTypeInfo {
+        /// Available charge types (normalized names: "Standard", "Long_Life", etc.)
+        pub available: Vec<String>,
+        /// Currently active charge type
+        pub current: Option<String>,
+        /// Whether the daemon can write to the control file
+        pub writable: bool,
+        /// Which backend is in use (None if no backend available)
+        pub backend: Option<ChargeBackend>,
+    }
+
+    /// Check if battery is present (dynamically discovered)
+    pub fn is_available() -> bool {
+        get_battery_path().is_some()
+    }
+
+    /// Get the discovered battery device name (e.g., "BAT0", "BAT1")
+    #[allow(dead_code)]
+    pub fn device_name() -> Option<String> {
+        get_battery_path()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+    }
+
+    /// Read battery hardware info
+    ///
+    /// All fields are optional - missing files or parse errors
+    /// result in None, not errors.
+    pub fn info() -> Result<BatteryInfo, SysfsError> {
+        let base = match get_battery_path() {
+            Some(p) => p,
+            None => return Err(SysfsError::PathNotFound("Battery".into())),
+        };
+
+        let manufacturer = read_trimmed(&base.join("manufacturer")).ok();
+        let model = read_trimmed(&base.join("model_name")).ok();
+        let technology = read_trimmed(&base.join("technology")).ok();
+        let serial = read_trimmed(&base.join("serial_number")).ok();
+        let cycle_count = read_trimmed(&base.join("cycle_count"))
+            .ok()
+            .and_then(|s| s.parse().ok());
+        let energy_full_uwh = read_trimmed(&base.join("energy_full"))
+            .ok()
+            .and_then(|s| s.parse().ok());
+        let energy_full_design_uwh = read_trimmed(&base.join("energy_full_design"))
+            .ok()
+            .and_then(|s| s.parse().ok());
+
+        // Compute health, handle division by zero
+        let health_percent = match (energy_full_uwh, energy_full_design_uwh) {
+            (Some(full), Some(design)) if design > 0 => {
+                Some(((full as f64 / design as f64) * 100.0).clamp(0.0, 100.0) as f32)
+            }
+            _ => None,
+        };
+
+        Ok(BatteryInfo {
+            manufacturer,
+            model,
+            technology,
+            serial,
+            cycle_count,
+            energy_full_uwh,
+            energy_full_design_uwh,
+            health_percent,
+        })
+    }
+
+    /// Lenovo ideapad_acpi conservation_mode constant path
+    /// This is dynamically discovered via /sys/bus/platform/drivers/ideapad_acpi/
+    const IDEAPAD_DRIVER_BASE: &str = "/sys/bus/platform/drivers/ideapad_acpi";
+
+    /// Find ideapad_acpi conservation_mode path dynamically
+    fn find_conservation_mode_path() -> Option<PathBuf> {
+        let base = Path::new(IDEAPAD_DRIVER_BASE);
+        if !base.exists() {
+            return None;
+        }
+
+        if let Ok(entries) = fs::read_dir(base) {
+            for entry in entries.filter_map(|e| e.ok()) {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                // Match VPC2004:00 or similar device identifiers
+                if name_str.starts_with("VPC") {
+                    let path = entry.path().join("conservation_mode");
+                    if path.exists() {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Probe charge_types capability (exists + readable + has valid content + writable)
+    fn probe_charge_types() -> Option<(Vec<String>, Option<String>, bool)> {
+        let base = get_battery_path()?;
+        let path = base.join("charge_types");
+
+        if !path.exists() {
+            return None;
+        }
+
+        // Read content - must have valid content
+        let content = read_trimmed(&path).ok()?;
+        if content.is_empty() {
+            return None;
+        }
+
+        let mut available = Vec::new();
+        let mut current = None;
+
+        for part in content.split_whitespace() {
+            if part.starts_with('[') && part.ends_with(']') {
+                let clean = part.trim_start_matches('[').trim_end_matches(']');
+                available.push(clean.to_string());
+                current = Some(clean.to_string());
+            } else {
+                available.push(part.to_string());
+            }
+        }
+
+        // Must have at least one option
+        if available.is_empty() {
+            return None;
+        }
+
+        // Check writable
+        let writable = OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .is_ok();
+
+        Some((available, current, writable))
+    }
+
+    /// Probe conservation_mode capability (exists + readable + has valid content + writable)
+    fn probe_conservation_mode() -> Option<(Vec<String>, Option<String>, bool)> {
+        let path = find_conservation_mode_path()?;
+
+        // Read content - must be 0 or 1
+        let content = read_trimmed(&path).ok()?;
+        let value: u8 = content.parse().ok()?;
+
+        // Map 0/1 to Standard/Long_Life (normalized names)
+        let current = match value {
+            0 => Some("Standard".to_string()),
+            1 => Some("Long_Life".to_string()),
+            _ => None, // Invalid value
+        };
+
+        // Conservation mode always offers two options
+        let available = vec!["Standard".to_string(), "Long_Life".to_string()];
+
+        // Check writable
+        let writable = OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .is_ok();
+
+        Some((available, current, writable))
+    }
+
+    /// Get charge type info with automatic backend detection
+    ///
+    /// Priority:
+    /// 1. charge_types (mainline kernel) - if exists + valid + writable
+    /// 2. conservation_mode (LTS/older) - if charge_types not available
+    ///
+    /// Returns ChargeTypeInfo with backend=None if no interface is available
+    pub fn charge_type_info() -> Result<ChargeTypeInfo, SysfsError> {
+        // First: try charge_types (preferred, more descriptive)
+        if let Some((available, current, writable)) = probe_charge_types() {
+            return Ok(ChargeTypeInfo {
+                available,
+                current,
+                writable,
+                backend: Some(ChargeBackend::ChargeTypes),
+            });
+        }
+
+        // Fallback: try conservation_mode (Lenovo LTS kernel)
+        if let Some((available, current, writable)) = probe_conservation_mode() {
+            return Ok(ChargeTypeInfo {
+                available,
+                current,
+                writable,
+                backend: Some(ChargeBackend::ConservationMode),
+            });
+        }
+
+        // No backend available - return empty info (not an error, just unavailable)
+        Ok(ChargeTypeInfo {
+            available: vec![],
+            current: None,
+            writable: false,
+            backend: None,
+        })
+    }
+}
+
 /// Helper to extract CPU number from path
+#[allow(dead_code)]
 fn extract_cpu_num(path: &Path) -> u32 {
     path.to_string_lossy()
         .split("cpu")
@@ -246,15 +561,38 @@ fn extract_cpu_num(path: &Path) -> u32 {
 }
 
 /// CPU driver info
+#[allow(dead_code)]
 pub fn cpu_driver() -> Result<String, SysfsError> {
+    // Use policy-based path
     read_trimmed(Path::new(
-        "/sys/devices/system/cpu/cpu0/cpufreq/scaling_driver",
+        "/sys/devices/system/cpu/cpufreq/policy0/scaling_driver",
     ))
 }
 
 /// Number of CPUs
+#[allow(dead_code)]
 pub fn cpu_count() -> usize {
     num_cpus::get()
+}
+
+/// Normalize AMD GPU profile name for UI display
+/// 3D_FULL_SCREEN → 3D Fullscreen
+/// VIDEO → Video
+fn normalize_gpu_profile_name(raw: &str) -> String {
+    // Split by underscore, title-case each word
+    raw.split('_')
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                None => String::new(),
+                Some(first) => {
+                    let rest: String = chars.collect::<String>().to_lowercase();
+                    format!("{}{}", first.to_uppercase().collect::<String>(), rest)
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -275,5 +613,15 @@ mod tests {
         let paths = governor::all_paths();
         // Should have at least one CPU
         assert!(!paths.is_empty());
+    }
+
+    #[test]
+    fn test_normalize_gpu_profile_name() {
+        // 3D_FULL_SCREEN splits to ["3D", "FULL", "SCREEN"] → "3d Full Screen"
+        assert_eq!(normalize_gpu_profile_name("3D_FULL_SCREEN"), "3d Full Screen");
+        assert_eq!(normalize_gpu_profile_name("VIDEO"), "Video");
+        assert_eq!(normalize_gpu_profile_name("VR"), "Vr");
+        assert_eq!(normalize_gpu_profile_name("COMPUTE"), "Compute");
+        assert_eq!(normalize_gpu_profile_name("CUSTOM"), "Custom");
     }
 }
