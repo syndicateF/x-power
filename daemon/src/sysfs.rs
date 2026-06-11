@@ -306,7 +306,7 @@ pub mod battery {
     }
 
     /// Get cached battery path (discovers on first call)
-    fn get_battery_path() -> Option<&'static PathBuf> {
+    pub(crate) fn get_battery_path() -> Option<&'static PathBuf> {
         BATTERY_PATH.get_or_init(discover_battery).as_ref()
     }
 
@@ -593,6 +593,230 @@ fn normalize_gpu_profile_name(raw: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Lenovo ideapad_acpi features
+///
+/// Dynamically discovers VPC device path (e.g. VPC2004:00) and reads
+/// Lenovo-specific sysfs attributes: fan_mode, camera_power, usb_charging, fn_lock.
+pub mod lenovo {
+    use super::*;
+    use std::sync::OnceLock;
+
+    const IDEAPAD_DRIVER_BASE: &str = "/sys/bus/platform/drivers/ideapad_acpi";
+
+    /// Cached VPC device path (discovered once)
+    static VPC_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+    /// Discover VPC device path (VPC2004:00 or similar)
+    fn discover_vpc() -> Option<PathBuf> {
+        let base = Path::new(IDEAPAD_DRIVER_BASE);
+        if !base.exists() {
+            return None;
+        }
+
+        if let Ok(entries) = fs::read_dir(base) {
+            for entry in entries.filter_map(|e| e.ok()) {
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if name_str.starts_with("VPC") {
+                    return Some(entry.path());
+                }
+            }
+        }
+        None
+    }
+
+    /// Get cached VPC path
+    fn get_vpc_path() -> Option<&'static PathBuf> {
+        VPC_PATH.get_or_init(discover_vpc).as_ref()
+    }
+
+    /// Read a boolean attribute (0/1) from VPC
+    fn read_bool_attr(name: &str) -> Result<bool, SysfsError> {
+        let vpc = get_vpc_path().ok_or_else(|| SysfsError::PathNotFound("ideapad VPC".into()))?;
+        let val = read_trimmed(&vpc.join(name))?;
+        Ok(val != "0")
+    }
+
+    /// Check if a VPC attribute exists
+    fn attr_available(name: &str) -> bool {
+        get_vpc_path()
+            .map(|vpc| vpc.join(name).exists())
+            .unwrap_or(false)
+    }
+
+    // -- Fan Mode --
+
+    pub fn fan_mode_available() -> bool {
+        attr_available("fan_mode")
+    }
+
+    pub fn fan_mode_current() -> Result<u32, SysfsError> {
+        let vpc = get_vpc_path().ok_or_else(|| SysfsError::PathNotFound("ideapad VPC".into()))?;
+        let val = read_trimmed(&vpc.join("fan_mode"))?;
+        val.parse::<u32>()
+            .map_err(|_| SysfsError::ParseFailed(format!("fan_mode: '{}'", val)))
+    }
+
+    // -- Camera Power --
+
+    pub fn camera_power_available() -> bool {
+        attr_available("camera_power")
+    }
+
+    pub fn camera_power_enabled() -> Result<bool, SysfsError> {
+        read_bool_attr("camera_power")
+    }
+
+    // -- USB Charging --
+
+    pub fn usb_charging_available() -> bool {
+        attr_available("usb_charging")
+    }
+
+    pub fn usb_charging_enabled() -> Result<bool, SysfsError> {
+        read_bool_attr("usb_charging")
+    }
+
+    // -- Fn Lock --
+
+    pub fn fn_lock_available() -> bool {
+        attr_available("fn_lock")
+    }
+
+    pub fn fn_lock_enabled() -> Result<bool, SysfsError> {
+        read_bool_attr("fn_lock")
+    }
+}
+
+/// Power source monitoring (AC adapter and battery status)
+///
+/// Discovers power supply devices dynamically from /sys/class/power_supply/
+pub mod power_source {
+    use super::*;
+    use std::sync::OnceLock;
+
+    const POWER_SUPPLY_BASE: &str = "/sys/class/power_supply";
+
+    /// Cached AC adapter path
+    static AC_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+    /// Discover AC adapter (type = "Mains")
+    fn discover_ac() -> Option<PathBuf> {
+        let base = Path::new(POWER_SUPPLY_BASE);
+        if !base.exists() {
+            return None;
+        }
+
+        if let Ok(entries) = fs::read_dir(base) {
+            for entry in entries.filter_map(|e| e.ok()) {
+                let path = entry.path();
+                let type_path = path.join("type");
+                if let Ok(content) = fs::read_to_string(&type_path) {
+                    if content.trim().eq_ignore_ascii_case("mains") {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Get cached AC adapter path
+    fn get_ac_path() -> Option<&'static PathBuf> {
+        AC_PATH.get_or_init(discover_ac).as_ref()
+    }
+
+    /// Check if AC adapter is available
+    pub fn ac_available() -> bool {
+        get_ac_path().is_some()
+    }
+
+    /// Check if AC is online (plugged in)
+    pub fn is_ac_online() -> Result<bool, SysfsError> {
+        let ac = get_ac_path().ok_or_else(|| SysfsError::PathNotFound("AC adapter".into()))?;
+        let val = read_trimmed(&ac.join("online"))?;
+        Ok(val == "1")
+    }
+
+    /// Battery capacity (0-100%)
+    pub fn battery_capacity() -> Result<u32, SysfsError> {
+        let bat = super::battery::get_battery_path()
+            .ok_or_else(|| SysfsError::PathNotFound("Battery".into()))?;
+        let val = read_trimmed(&bat.join("capacity"))?;
+        val.parse::<u32>()
+            .map_err(|_| SysfsError::ParseFailed(format!("capacity: '{}'", val)))
+    }
+
+    /// Battery status: Charging, Discharging, Not charging, Full, Unknown
+    pub fn battery_status() -> Result<String, SysfsError> {
+        let bat = super::battery::get_battery_path()
+            .ok_or_else(|| SysfsError::PathNotFound("Battery".into()))?;
+        read_trimmed(&bat.join("status"))
+    }
+}
+
+/// Temperature readings from hwmon
+///
+/// Dynamically discovers hwmon devices by name and reads temp inputs.
+pub mod temperature {
+    use super::*;
+
+    const HWMON_BASE: &str = "/sys/class/hwmon";
+
+    /// Find hwmon device by name (e.g. "k10temp", "amdgpu")
+    fn find_hwmon(name: &str) -> Option<PathBuf> {
+        let base = Path::new(HWMON_BASE);
+        if !base.exists() {
+            return None;
+        }
+
+        if let Ok(entries) = fs::read_dir(base) {
+            for entry in entries.filter_map(|e| e.ok()) {
+                let name_path = entry.path().join("name");
+                if let Ok(content) = fs::read_to_string(&name_path) {
+                    if content.trim() == name {
+                        return Some(entry.path());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Read temperature in millidegrees and convert to °C
+    fn read_temp(hwmon_name: &str, input: &str) -> Result<f64, SysfsError> {
+        let hwmon = find_hwmon(hwmon_name)
+            .ok_or_else(|| SysfsError::PathNotFound(format!("hwmon:{}", hwmon_name)))?;
+        let val = read_trimmed(&hwmon.join(input))?;
+        let millideg: i64 = val
+            .parse()
+            .map_err(|_| SysfsError::ParseFailed(format!("temp: '{}'", val)))?;
+        Ok(millideg as f64 / 1000.0)
+    }
+
+    /// CPU temperature (k10temp for AMD, coretemp for Intel)
+    pub fn cpu_temp() -> Result<f64, SysfsError> {
+        // Try AMD first, then Intel
+        read_temp("k10temp", "temp1_input")
+            .or_else(|_| read_temp("coretemp", "temp1_input"))
+    }
+
+    /// GPU temperature (amdgpu hwmon)
+    pub fn gpu_temp() -> Result<f64, SysfsError> {
+        read_temp("amdgpu", "temp1_input")
+    }
+
+    /// Check if CPU temp is readable
+    pub fn cpu_temp_available() -> bool {
+        cpu_temp().is_ok()
+    }
+
+    /// Check if GPU temp is readable
+    pub fn gpu_temp_available() -> bool {
+        gpu_temp().is_ok()
+    }
 }
 
 #[cfg(test)]

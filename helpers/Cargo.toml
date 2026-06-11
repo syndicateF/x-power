@@ -27,6 +27,22 @@ path = "src/bin/gpu.rs"
 name = "x-power-helper-charge_type"
 path = "src/bin/charge_type.rs"
 
+[[bin]]
+name = "x-power-helper-fan_mode"
+path = "src/bin/fan_mode.rs"
+
+[[bin]]
+name = "x-power-helper-camera"
+path = "src/bin/camera.rs"
+
+[[bin]]
+name = "x-power-helper-usb_charging"
+path = "src/bin/usb_charging.rs"
+
+[[bin]]
+name = "x-power-helper-fn_lock"
+path = "src/bin/fn_lock.rs"
+
 [dependencies]
 thiserror.workspace = true
 

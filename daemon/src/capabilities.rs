@@ -10,7 +10,7 @@ use tracing::info;
 use crate::discovery::{
     self, BoostInfo, PlatformProfileInfo, PolicyInfo, PstateMode,
 };
-use crate::sysfs::amd_gpu;
+use crate::sysfs::{amd_gpu, lenovo, power_source, temperature};
 
 /// Complete system capabilities snapshot
 ///
@@ -44,6 +44,19 @@ pub struct Capabilities {
     // AMD GPU
     pub amd_gpu_available: bool,
     pub amd_gpu_profiles: Vec<(u32, String)>,
+
+    // Lenovo ideapad_acpi features
+    pub fan_mode_available: bool,
+    pub camera_power_available: bool,
+    pub usb_charging_available: bool,
+    pub fn_lock_available: bool,
+
+    // Power source
+    pub ac_adapter_available: bool,
+
+    // Temperature sensors
+    pub cpu_temp_available: bool,
+    pub gpu_temp_available: bool,
 }
 
 impl Capabilities {
@@ -105,6 +118,19 @@ impl Capabilities {
         // AMD GPU discovery
         let (amd_gpu_available, amd_gpu_profiles) = discover_amd_gpu();
 
+        // Lenovo features
+        let fan_mode_available = lenovo::fan_mode_available();
+        let camera_power_available = lenovo::camera_power_available();
+        let usb_charging_available = lenovo::usb_charging_available();
+        let fn_lock_available = lenovo::fn_lock_available();
+
+        // Power source
+        let ac_adapter_available = power_source::ac_available();
+
+        // Temperature sensors
+        let cpu_temp_available = temperature::cpu_temp_available();
+        let gpu_temp_available = temperature::gpu_temp_available();
+
         let caps = Self {
             kernel_version,
             pstate_mode,
@@ -119,6 +145,13 @@ impl Capabilities {
             boost,
             amd_gpu_available,
             amd_gpu_profiles,
+            fan_mode_available,
+            camera_power_available,
+            usb_charging_available,
+            fn_lock_available,
+            ac_adapter_available,
+            cpu_temp_available,
+            gpu_temp_available,
         };
 
         caps.log();
@@ -162,6 +195,26 @@ impl Capabilities {
             "║   AMD GPU: {:<46} ║",
             if self.amd_gpu_available { "✓" } else { "✗" }
         );
+        info!(
+            "║   Fan Mode: {:<44} ║",
+            if self.fan_mode_available { "✓" } else { "✗" }
+        );
+        info!(
+            "║   Camera Power: {:<40} ║",
+            if self.camera_power_available { "✓" } else { "✗" }
+        );
+        info!(
+            "║   USB Charging: {:<40} ║",
+            if self.usb_charging_available { "✓" } else { "✗" }
+        );
+        info!(
+            "║   AC Adapter: {:<43} ║",
+            if self.ac_adapter_available { "✓" } else { "✗" }
+        );
+        info!(
+            "║   CPU Temp: {:<45} ║",
+            if self.cpu_temp_available { "✓" } else { "✗" }
+        );
         info!("╚══════════════════════════════════════════════════════════╝");
     }
 
@@ -197,6 +250,8 @@ impl Capabilities {
         self.policy_count.hash(&mut hasher);
         self.available_governors.len().hash(&mut hasher);
         self.available_epp.len().hash(&mut hasher);
+        self.fan_mode_available.hash(&mut hasher);
+        self.ac_adapter_available.hash(&mut hasher);
 
         format!("{:x}", hasher.finish())
     }

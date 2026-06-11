@@ -29,7 +29,7 @@ echo -e "\n${YELLOW}[1/7] Building release binaries...${NC}"
 cd "$SCRIPT_DIR"
 cargo build --release
 
-echo -e "\n${YELLOW}[2/7] Installing daemon and helpers...${NC}"
+echo -e "\n${YELLOW}[2/8] Installing daemon and helpers...${NC}"
 # Stop service first to prevent 'Text file busy'
 sudo systemctl stop x-power 2>/dev/null || true
 
@@ -41,13 +41,17 @@ sudo cp target/release/x-power-helper-epp "$INSTALL_DIR/"
 sudo cp target/release/x-power-helper-boost "$INSTALL_DIR/"
 sudo cp target/release/x-power-helper-gpu "$INSTALL_DIR/"
 sudo cp target/release/x-power-helper-charge_type "$INSTALL_DIR/"
+sudo cp target/release/x-power-helper-fan_mode "$INSTALL_DIR/"
+sudo cp target/release/x-power-helper-camera "$INSTALL_DIR/"
+sudo cp target/release/x-power-helper-usb_charging "$INSTALL_DIR/"
+sudo cp target/release/x-power-helper-fn_lock "$INSTALL_DIR/"
 sudo chmod 755 "$INSTALL_DIR"/*
 
-echo -e "\n${YELLOW}[3/7] Installing D-Bus system service file...${NC}"
+echo -e "\n${YELLOW}[3/8] Installing D-Bus system service file...${NC}"
 sudo mkdir -p "$DBUS_DIR"
 sudo cp dbus/org.xshell.Power.service "$DBUS_DIR/"
 
-echo -e "\n${YELLOW}[4/7] Installing D-Bus system configuration...${NC}"
+echo -e "\n${YELLOW}[4/8] Installing D-Bus system configuration...${NC}"
 sudo mkdir -p "$DBUS_CONF_DIR"
 cat << 'EOF' | sudo tee "$DBUS_CONF_DIR/org.xshell.Power.conf" > /dev/null
 <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
@@ -66,16 +70,20 @@ cat << 'EOF' | sudo tee "$DBUS_CONF_DIR/org.xshell.Power.conf" > /dev/null
 </busconfig>
 EOF
 
-echo -e "\n${YELLOW}[5/7] Installing Polkit policy...${NC}"
+echo -e "\n${YELLOW}[5/8] Installing Polkit policy...${NC}"
 sudo cp polkit/org.xshell.power.policy "$POLKIT_DIR/"
 
-echo -e "\n${YELLOW}[6/7] Installing systemd service...${NC}"
+echo -e "\n${YELLOW}[6/8] Installing systemd service...${NC}"
 sudo cp systemd/x-power.service "$SYSTEMD_DIR/"
 # Create state directory (required by systemd ReadWritePaths)
 sudo mkdir -p /var/lib/x-power
+
+echo -e "\n${YELLOW}[7/8] Installing resume hook...${NC}"
+sudo install -Dm755 systemd/x-power-resume.sh /usr/lib/systemd/system-sleep/x-power-resume.sh
+
 sudo systemctl daemon-reload
 
-echo -e "\n${YELLOW}[7/7] Starting service...${NC}"
+echo -e "\n${YELLOW}[8/8] Starting service...${NC}"
 sudo systemctl enable x-power.service
 sudo systemctl restart x-power.service
 

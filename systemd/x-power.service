@@ -33,6 +33,8 @@ SystemCallArchitectures=native
 ReadWritePaths=/sys/devices/system/cpu
 ReadWritePaths=/sys/class/drm
 ReadWritePaths=/sys/firmware/acpi
+ReadWritePaths=/sys/bus/platform/drivers/ideapad_acpi
+ReadWritePaths=/sys/class/power_supply
 
 # Persistence state
 ReadWritePaths=/var/lib/x-power

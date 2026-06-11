@@ -10,7 +10,8 @@ use zbus::{interface, object_server::SignalEmitter};
 
 use crate::capabilities::Capabilities;
 use crate::helpers;
-use crate::persistence::PersistentState;
+use crate::persistence::{PersistentState, PowerPreset};
+use crate::power_monitor::PowerMonitorState;
 use crate::safemode::SafeModeManager;
 use crate::sysfs;
 
@@ -34,6 +35,7 @@ pub struct PowerInterface {
     config: Arc<RwLock<PersistentState>>,
     caps: Arc<Capabilities>,
     safemode: Arc<RwLock<SafeModeManager>>,
+    monitor_state: Arc<RwLock<PowerMonitorState>>,
 }
 
 impl PowerInterface {
@@ -42,6 +44,7 @@ impl PowerInterface {
         config: Arc<RwLock<PersistentState>>,
         caps: Arc<Capabilities>,
         safemode: Arc<RwLock<SafeModeManager>>,
+        monitor_state: Arc<RwLock<PowerMonitorState>>,
     ) -> Self {
         // Spawn initial restore (best effort, don't block)
         let config_clone = config.clone();
@@ -53,85 +56,94 @@ impl PowerInterface {
             let cfg = config_clone.read().await;
             let caps = caps_clone.as_ref();
 
-            // Restore Platform Profile - validate first
-            if let Some(ref profile) = cfg.platform_profile {
-                if caps
-                    .platform_profile
-                    .as_ref()
-                    .map(|pp| pp.available.contains(profile))
-                    .unwrap_or(false)
-                {
-                    if let Err(e) = helpers::set_platform_profile(profile).await {
-                        warn!("Failed to restore profile: {}", e);
-                        safemode_clone
-                            .write()
-                            .await
-                            .record_failure("platform_profile", &e.to_string());
-                    } else {
-                        safemode_clone
-                            .write()
-                            .await
-                            .record_success("platform_profile");
-                    }
-                } else {
-                    info!("Skipping profile restore: '{}' not available", profile);
-                }
-            }
+            // When auto-switch is enabled, skip restoring individual power settings
+            // (profile, governor, EPP, boost) — the power_monitor will apply the
+            // correct preset based on current power source instead.
+            let auto_switch_active = cfg.auto_switch_enabled.unwrap_or(false);
 
-            // Restore Governor - validate against capabilities
-            if let Some(ref gov) = cfg.governor {
-                if caps.is_valid_governor(gov) {
-                    if let Err(e) = helpers::set_governor(&caps.policies, gov).await {
-                        warn!("Failed to restore governor: {}", e);
-                        safemode_clone
-                            .write()
-                            .await
-                            .record_failure("governor", &e.to_string());
-                    } else {
-                        safemode_clone.write().await.record_success("governor");
-                    }
-                } else {
-                    info!("Skipping governor restore: '{}' not available", gov);
-                }
-            }
-
-            // Restore EPP - ONLY if available AND valid
-            if caps.epp_available {
-                if let Some(ref epp) = cfg.epp {
-                    if caps.is_valid_epp(epp) {
-                        if let Err(e) = helpers::set_epp(&caps.policies, epp).await {
-                            warn!("Failed to restore EPP: {}", e);
+            if auto_switch_active {
+                info!("Auto-switch enabled — skipping individual power setting restore (power_monitor will apply preset)");
+            } else {
+                // Restore Platform Profile - validate first
+                if let Some(ref profile) = cfg.platform_profile {
+                    if caps
+                        .platform_profile
+                        .as_ref()
+                        .map(|pp| pp.available.contains(profile))
+                        .unwrap_or(false)
+                    {
+                        if let Err(e) = helpers::set_platform_profile(profile).await {
+                            warn!("Failed to restore profile: {}", e);
                             safemode_clone
                                 .write()
                                 .await
-                                .record_failure("epp", &e.to_string());
+                                .record_failure("platform_profile", &e.to_string());
                         } else {
-                            safemode_clone.write().await.record_success("epp");
+                            safemode_clone
+                                .write()
+                                .await
+                                .record_success("platform_profile");
                         }
                     } else {
-                        info!("Skipping EPP restore: '{}' not valid", epp);
+                        info!("Skipping profile restore: '{}' not available", profile);
                     }
                 }
-            } else if cfg.epp.is_some() {
-                info!("EPP was saved but not available now, skipping");
-            }
 
-            // Restore Boost - if available
-            if caps.boost.is_some() {
-                if let Some(boost) = cfg.cpu_boost {
-                    if let Err(e) = helpers::set_boost(boost).await {
-                        warn!("Failed to restore boost: {}", e);
-                        safemode_clone
-                            .write()
-                            .await
-                            .record_failure("boost", &e.to_string());
+                // Restore Governor - validate against capabilities
+                if let Some(ref gov) = cfg.governor {
+                    if caps.is_valid_governor(gov) {
+                        if let Err(e) = helpers::set_governor(&caps.policies, gov).await {
+                            warn!("Failed to restore governor: {}", e);
+                            safemode_clone
+                                .write()
+                                .await
+                                .record_failure("governor", &e.to_string());
+                        } else {
+                            safemode_clone.write().await.record_success("governor");
+                        }
                     } else {
-                        safemode_clone.write().await.record_success("boost");
+                        info!("Skipping governor restore: '{}' not available", gov);
+                    }
+                }
+
+                // Restore EPP - ONLY if available AND valid
+                if caps.epp_available {
+                    if let Some(ref epp) = cfg.epp {
+                        if caps.is_valid_epp(epp) {
+                            if let Err(e) = helpers::set_epp(&caps.policies, epp).await {
+                                warn!("Failed to restore EPP: {}", e);
+                                safemode_clone
+                                    .write()
+                                    .await
+                                    .record_failure("epp", &e.to_string());
+                            } else {
+                                safemode_clone.write().await.record_success("epp");
+                            }
+                        } else {
+                            info!("Skipping EPP restore: '{}' not valid", epp);
+                        }
+                    }
+                } else if cfg.epp.is_some() {
+                    info!("EPP was saved but not available now, skipping");
+                }
+
+                // Restore Boost - if available
+                if caps.boost.is_some() {
+                    if let Some(boost) = cfg.cpu_boost {
+                        if let Err(e) = helpers::set_boost(boost).await {
+                            warn!("Failed to restore boost: {}", e);
+                            safemode_clone
+                                .write()
+                                .await
+                                .record_failure("boost", &e.to_string());
+                        } else {
+                            safemode_clone.write().await.record_success("boost");
+                        }
                     }
                 }
             }
 
-            // Restore GPU - if available
+            // GPU restore — always (not part of auto-switch presets in practice)
             if caps.amd_gpu_available {
                 if let Some(gpu) = cfg.amd_gpu_profile {
                     if let Err(e) = helpers::set_gpu_profile(gpu).await {
@@ -146,6 +158,25 @@ impl PowerInterface {
                 }
             }
 
+            // Restore Charge Type - if saved and battery available
+            if let Some(ref ct) = cfg.charge_type {
+                if let Ok(info) = crate::sysfs::battery::charge_type_info() {
+                    if info.writable && info.available.contains(ct) {
+                        if let Err(e) = helpers::set_charge_type(ct).await {
+                            warn!("Failed to restore charge type: {}", e);
+                            safemode_clone
+                                .write()
+                                .await
+                                .record_failure("battery", &e.to_string());
+                        } else {
+                            safemode_clone.write().await.record_success("battery");
+                        }
+                    } else {
+                        info!("Skipping charge type restore: '{}' not available/writable", ct);
+                    }
+                }
+            }
+
             info!("State restoration complete");
         });
 
@@ -154,6 +185,7 @@ impl PowerInterface {
             config,
             caps,
             safemode,
+            monitor_state,
         }
     }
 }
@@ -738,6 +770,13 @@ impl PowerInterface {
                 self.clear_error().await;
                 self.safemode.write().await.record_success("battery");
 
+                // Persist charge type
+                {
+                    let mut cfg = self.config.write().await;
+                    cfg.charge_type = Some(charge_type.to_string());
+                    cfg.save();
+                }
+
                 Self::charge_mode_changed(&ctx, charge_type).await.ok();
                 true
             }
@@ -752,6 +791,405 @@ impl PowerInterface {
     async fn reset_safe_mode(&self) {
         self.safemode.write().await.reset_all();
         info!("Safe mode reset via D-Bus");
+    }
+
+    // ==================== Power Source Properties ====================
+
+    /// Current power source: "ac", "battery", or "unknown"
+    #[zbus(property)]
+    async fn power_source(&self) -> String {
+        self.monitor_state.read().await.current_source.as_str().to_string()
+    }
+
+    /// Battery capacity (0-100%)
+    #[zbus(property)]
+    async fn battery_capacity(&self) -> u32 {
+        sysfs::power_source::battery_capacity().unwrap_or(0)
+    }
+
+    /// Battery status: Charging, Discharging, Not charging, Full
+    #[zbus(property)]
+    async fn battery_status(&self) -> String {
+        sysfs::power_source::battery_status().unwrap_or_else(|_| "Unknown".to_string())
+    }
+
+    /// AC adapter available
+    #[zbus(property)]
+    async fn ac_adapter_available(&self) -> bool {
+        self.caps.ac_adapter_available
+    }
+
+    // ==================== Temperature Properties ====================
+
+    /// CPU temperature in °C
+    #[zbus(property)]
+    async fn cpu_temp(&self) -> f64 {
+        sysfs::temperature::cpu_temp().unwrap_or(-1.0)
+    }
+
+    /// GPU temperature in °C
+    #[zbus(property)]
+    async fn gpu_temp(&self) -> f64 {
+        sysfs::temperature::gpu_temp().unwrap_or(-1.0)
+    }
+
+    /// CPU temp sensor available
+    #[zbus(property)]
+    async fn cpu_temp_available(&self) -> bool {
+        self.caps.cpu_temp_available
+    }
+
+    /// GPU temp sensor available
+    #[zbus(property)]
+    async fn gpu_temp_available(&self) -> bool {
+        self.caps.gpu_temp_available
+    }
+
+    // ==================== Auto-Switch Properties ====================
+
+    /// Whether auto AC/battery switching is enabled
+    #[zbus(property)]
+    async fn auto_switch_enabled(&self) -> bool {
+        self.config.read().await.auto_switch_enabled.unwrap_or(false)
+    }
+
+    // ==================== Lenovo Feature Properties ====================
+
+    /// Fan mode available
+    #[zbus(property)]
+    async fn fan_mode_available(&self) -> bool {
+        self.caps.fan_mode_available
+    }
+
+    /// Current fan mode (read from sysfs)
+    #[zbus(property)]
+    async fn fan_mode(&self) -> u32 {
+        if self.caps.fan_mode_available {
+            sysfs::lenovo::fan_mode_current().unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
+    /// Camera power available
+    #[zbus(property)]
+    async fn camera_power_available(&self) -> bool {
+        self.caps.camera_power_available
+    }
+
+    /// Camera power state
+    #[zbus(property)]
+    async fn camera_power(&self) -> bool {
+        if self.caps.camera_power_available {
+            sysfs::lenovo::camera_power_enabled().unwrap_or(false)
+        } else {
+            false
+        }
+    }
+
+    /// USB charging available
+    #[zbus(property)]
+    async fn usb_charging_available(&self) -> bool {
+        self.caps.usb_charging_available
+    }
+
+    /// USB charging (always-on) state
+    #[zbus(property)]
+    async fn usb_charging(&self) -> bool {
+        if self.caps.usb_charging_available {
+            sysfs::lenovo::usb_charging_enabled().unwrap_or(false)
+        } else {
+            false
+        }
+    }
+
+    /// Fn lock available
+    #[zbus(property)]
+    async fn fn_lock_available(&self) -> bool {
+        self.caps.fn_lock_available
+    }
+
+    /// Fn lock state
+    #[zbus(property)]
+    async fn fn_lock(&self) -> bool {
+        if self.caps.fn_lock_available {
+            sysfs::lenovo::fn_lock_enabled().unwrap_or(false)
+        } else {
+            false
+        }
+    }
+    // ==================== Stored AC/Battery Preset Properties ====================
+
+    /// Stored AC preset: platform profile
+    #[zbus(property)]
+    async fn ac_preset_profile(&self) -> String {
+        let cfg = self.config.read().await;
+        cfg.ac_profile.as_ref()
+            .and_then(|p| p.platform_profile.clone())
+            .unwrap_or_default()
+    }
+
+    /// Stored AC preset: governor
+    #[zbus(property)]
+    async fn ac_preset_governor(&self) -> String {
+        let cfg = self.config.read().await;
+        cfg.ac_profile.as_ref()
+            .and_then(|p| p.governor.clone())
+            .unwrap_or_default()
+    }
+
+    /// Stored AC preset: EPP
+    #[zbus(property)]
+    async fn ac_preset_epp(&self) -> String {
+        let cfg = self.config.read().await;
+        cfg.ac_profile.as_ref()
+            .and_then(|p| p.epp.clone())
+            .unwrap_or_default()
+    }
+
+    /// Stored AC preset: CPU boost
+    #[zbus(property)]
+    async fn ac_preset_boost(&self) -> bool {
+        let cfg = self.config.read().await;
+        cfg.ac_profile.as_ref()
+            .and_then(|p| p.cpu_boost)
+            .unwrap_or(true)
+    }
+
+    /// Stored AC preset: AMD GPU profile
+    #[zbus(property)]
+    async fn ac_preset_gpu(&self) -> u32 {
+        let cfg = self.config.read().await;
+        cfg.ac_profile.as_ref()
+            .and_then(|p| p.amd_gpu_profile)
+            .unwrap_or(0)
+    }
+
+    /// Stored battery preset: platform profile
+    #[zbus(property)]
+    async fn battery_preset_profile(&self) -> String {
+        let cfg = self.config.read().await;
+        cfg.battery_profile.as_ref()
+            .and_then(|p| p.platform_profile.clone())
+            .unwrap_or_default()
+    }
+
+    /// Stored battery preset: governor
+    #[zbus(property)]
+    async fn battery_preset_governor(&self) -> String {
+        let cfg = self.config.read().await;
+        cfg.battery_profile.as_ref()
+            .and_then(|p| p.governor.clone())
+            .unwrap_or_default()
+    }
+
+    /// Stored battery preset: EPP
+    #[zbus(property)]
+    async fn battery_preset_epp(&self) -> String {
+        let cfg = self.config.read().await;
+        cfg.battery_profile.as_ref()
+            .and_then(|p| p.epp.clone())
+            .unwrap_or_default()
+    }
+
+    /// Stored battery preset: CPU boost
+    #[zbus(property)]
+    async fn battery_preset_boost(&self) -> bool {
+        let cfg = self.config.read().await;
+        cfg.battery_profile.as_ref()
+            .and_then(|p| p.cpu_boost)
+            .unwrap_or(false)
+    }
+
+    /// Stored battery preset: AMD GPU profile
+    #[zbus(property)]
+    async fn battery_preset_gpu(&self) -> u32 {
+        let cfg = self.config.read().await;
+        cfg.battery_profile.as_ref()
+            .and_then(|p| p.amd_gpu_profile)
+            .unwrap_or(0)
+    }
+
+    // ==================== Auto-Switch Methods ====================
+
+    /// Enable/disable automatic AC/battery profile switching
+    async fn set_auto_switch(&self, enabled: bool) {
+        let mut cfg = self.config.write().await;
+        cfg.auto_switch_enabled = Some(enabled);
+        cfg.save();
+        info!("Auto-switch {}", if enabled { "enabled" } else { "disabled" });
+    }
+
+    /// Set AC power preset (applied when charger is plugged in)
+    async fn set_ac_profile(
+        &self,
+        profile: &str,
+        governor: &str,
+        epp: &str,
+        boost: bool,
+        gpu: u32,
+    ) {
+        let preset = PowerPreset {
+            platform_profile: if profile.is_empty() { None } else { Some(profile.to_string()) },
+            governor: if governor.is_empty() { None } else { Some(governor.to_string()) },
+            epp: if epp.is_empty() { None } else { Some(epp.to_string()) },
+            cpu_boost: Some(boost),
+            amd_gpu_profile: if gpu == u32::MAX { None } else { Some(gpu) },
+        };
+        let mut cfg = self.config.write().await;
+        cfg.ac_profile = Some(preset);
+        cfg.save();
+        info!("AC profile preset saved");
+    }
+
+    /// Set battery power preset (applied when charger is unplugged)
+    async fn set_battery_profile(
+        &self,
+        profile: &str,
+        governor: &str,
+        epp: &str,
+        boost: bool,
+        gpu: u32,
+    ) {
+        let preset = PowerPreset {
+            platform_profile: if profile.is_empty() { None } else { Some(profile.to_string()) },
+            governor: if governor.is_empty() { None } else { Some(governor.to_string()) },
+            epp: if epp.is_empty() { None } else { Some(epp.to_string()) },
+            cpu_boost: Some(boost),
+            amd_gpu_profile: if gpu == u32::MAX { None } else { Some(gpu) },
+        };
+        let mut cfg = self.config.write().await;
+        cfg.battery_profile = Some(preset);
+        cfg.save();
+        info!("Battery profile preset saved");
+    }
+
+    // ==================== Lenovo Feature Methods ====================
+
+    /// Set fan mode
+    async fn set_fan_mode(
+        &self,
+        #[zbus(signal_context)] ctx: SignalEmitter<'_>,
+        mode: u32,
+    ) -> bool {
+        if !self.caps.fan_mode_available {
+            warn!("Fan mode not available on this system");
+            return false;
+        }
+
+        if self.safemode.read().await.is_locked("fan_mode") {
+            self.set_error(&ctx, "fan_mode", "Feature locked by safe mode").await;
+            return false;
+        }
+
+        match helpers::set_fan_mode(mode).await {
+            Ok(_) => {
+                info!("Fan mode set to: {}", mode);
+                self.clear_error().await;
+                self.safemode.write().await.record_success("fan_mode");
+
+                // Persist
+                {
+                    let mut cfg = self.config.write().await;
+                    cfg.fan_mode = Some(mode);
+                    cfg.save();
+                }
+
+                Self::fan_mode_set(&ctx, mode).await.ok();
+                true
+            }
+            Err(e) => {
+                self.handle_failure(&ctx, "fan_mode", &e.to_string()).await;
+                false
+            }
+        }
+    }
+
+    /// Set camera power
+    async fn set_camera_power(
+        &self,
+        #[zbus(signal_context)] ctx: SignalEmitter<'_>,
+        enabled: bool,
+    ) -> bool {
+        if !self.caps.camera_power_available {
+            warn!("Camera power not available on this system");
+            return false;
+        }
+
+        match helpers::set_camera_power(enabled).await {
+            Ok(_) => {
+                info!("Camera power set to: {}", enabled);
+                self.clear_error().await;
+                {
+                    let mut cfg = self.config.write().await;
+                    cfg.camera_power = Some(enabled);
+                    cfg.save();
+                }
+                true
+            }
+            Err(e) => {
+                self.handle_failure(&ctx, "camera_power", &e.to_string()).await;
+                false
+            }
+        }
+    }
+
+    /// Set USB charging (always-on)
+    async fn set_usb_charging(
+        &self,
+        #[zbus(signal_context)] ctx: SignalEmitter<'_>,
+        enabled: bool,
+    ) -> bool {
+        if !self.caps.usb_charging_available {
+            warn!("USB charging not available on this system");
+            return false;
+        }
+
+        match helpers::set_usb_charging(enabled).await {
+            Ok(_) => {
+                info!("USB charging set to: {}", enabled);
+                self.clear_error().await;
+                {
+                    let mut cfg = self.config.write().await;
+                    cfg.usb_charging = Some(enabled);
+                    cfg.save();
+                }
+                true
+            }
+            Err(e) => {
+                self.handle_failure(&ctx, "usb_charging", &e.to_string()).await;
+                false
+            }
+        }
+    }
+
+    /// Set Fn lock
+    async fn set_fn_lock(
+        &self,
+        #[zbus(signal_context)] ctx: SignalEmitter<'_>,
+        enabled: bool,
+    ) -> bool {
+        if !self.caps.fn_lock_available {
+            warn!("Fn lock not available on this system");
+            return false;
+        }
+
+        match helpers::set_fn_lock(enabled).await {
+            Ok(_) => {
+                info!("Fn lock set to: {}", enabled);
+                self.clear_error().await;
+                {
+                    let mut cfg = self.config.write().await;
+                    cfg.fn_lock = Some(enabled);
+                    cfg.save();
+                }
+                true
+            }
+            Err(e) => {
+                self.handle_failure(&ctx, "fn_lock", &e.to_string()).await;
+                false
+            }
+        }
     }
 
     // ==================== Signals ====================
@@ -773,6 +1211,12 @@ impl PowerInterface {
 
     #[zbus(signal)]
     async fn charge_mode_changed(ctx: &SignalEmitter<'_>, charge_type: &str) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn fan_mode_set(ctx: &SignalEmitter<'_>, mode: u32) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn power_source_switched(ctx: &SignalEmitter<'_>, source: &str) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn error_occurred(

@@ -92,6 +92,29 @@ pub async fn set_charge_type(charge_type: &str) -> Result<(), HelperError> {
     spawn_helper("x-power-helper-charge_type", &[charge_type])
 }
 
+/// Set Lenovo fan mode
+pub async fn set_fan_mode(mode: u32) -> Result<(), HelperError> {
+    spawn_helper("x-power-helper-fan_mode", &[&mode.to_string()])
+}
+
+/// Set Lenovo camera power
+pub async fn set_camera_power(enabled: bool) -> Result<(), HelperError> {
+    let value = if enabled { "1" } else { "0" };
+    spawn_helper("x-power-helper-camera", &[value])
+}
+
+/// Set Lenovo USB charging (always-on)
+pub async fn set_usb_charging(enabled: bool) -> Result<(), HelperError> {
+    let value = if enabled { "1" } else { "0" };
+    spawn_helper("x-power-helper-usb_charging", &[value])
+}
+
+/// Set Lenovo Fn lock
+pub async fn set_fn_lock(enabled: bool) -> Result<(), HelperError> {
+    let value = if enabled { "1" } else { "0" };
+    spawn_helper("x-power-helper-fn_lock", &[value])
+}
+
 /// Apply a full power preset with proper delays between settings
 #[allow(dead_code)]
 pub async fn apply_preset(

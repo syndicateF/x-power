@@ -15,7 +15,17 @@ use crate::capabilities::Capabilities;
 
 const STATE_FILE: &str = "/var/lib/x-power/state.json";
 const STATE_DIR: &str = "/var/lib/x-power";
-const STATE_VERSION: u32 = 2; // Bump when format changes
+const STATE_VERSION: u32 = 3; // v3: auto-switch + Lenovo features
+
+/// Power preset — snapshot of power settings for AC or battery mode
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct PowerPreset {
+    pub platform_profile: Option<String>,
+    pub governor: Option<String>,
+    pub epp: Option<String>,
+    pub cpu_boost: Option<bool>,
+    pub amd_gpu_profile: Option<u32>,
+}
 
 /// Persistent state with versioning and capability awareness
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -37,6 +47,24 @@ pub struct PersistentState {
     pub cpu_boost: Option<bool>,
     pub amd_gpu_profile: Option<u32>,
     pub charge_type: Option<String>,
+
+    // v3: Auto AC/Battery switching
+    #[serde(default)]
+    pub auto_switch_enabled: Option<bool>,
+    #[serde(default)]
+    pub ac_profile: Option<PowerPreset>,
+    #[serde(default)]
+    pub battery_profile: Option<PowerPreset>,
+
+    // v3: Lenovo features
+    #[serde(default)]
+    pub fan_mode: Option<u32>,
+    #[serde(default)]
+    pub camera_power: Option<bool>,
+    #[serde(default)]
+    pub usb_charging: Option<bool>,
+    #[serde(default)]
+    pub fn_lock: Option<bool>,
 }
 
 fn default_version() -> u32 {
@@ -54,6 +82,13 @@ impl Default for PersistentState {
             cpu_boost: None,
             amd_gpu_profile: None,
             charge_type: None,
+            auto_switch_enabled: None,
+            ac_profile: None,
+            battery_profile: None,
+            fan_mode: None,
+            camera_power: None,
+            usb_charging: None,
+            fn_lock: None,
         }
     }
 }
@@ -66,10 +101,17 @@ impl PersistentState {
             capability_hash: caps.compute_hash(),
             platform_profile: None,
             governor: None,
-            epp: None, // Will only be set if EPP is available
+            epp: None,
             cpu_boost: None,
             amd_gpu_profile: None,
             charge_type: None,
+            auto_switch_enabled: None,
+            ac_profile: None,
+            battery_profile: None,
+            fan_mode: None,
+            camera_power: None,
+            usb_charging: None,
+            fn_lock: None,
         }
     }
 
